@@ -10,20 +10,17 @@
 // --- Wi-Fi ve Sunucu Ayarları ---
 const char *WIFI_SSID = "ertisya_ap";
 const char *WIFI_PASS = "13161918**";
-const char *SERVER_IP = " https://wed-lives-loaded-syracuse.trycloudflare.com";
-// const char *SERVER_IP = "http://192.168.1.67:3000";
+const char *SERVER_IP = "192.168.1.111";
+const int SERVER_PORT = 3000;
 
 // --- OLED Ekran Ayarları ---
 #define SCREEN_WIDTH 128
 #define SCREEN_HEIGHT 64
 #define OLED_SDA 5
 #define OLED_SCL 4
-#define OLED_RESET 16 
-
-
-// --- Röle Ayarları ---
+#define OLED_RESET 16
 #define ROLE_PIN 2
-const bool LOW_TRIGGER = true;
+#define LED_PIN 0
 
 Adafruit_SSD1306 display(SCREEN_WIDTH, SCREEN_HEIGHT, &Wire, OLED_RESET);
 Preferences preferences;
@@ -38,7 +35,7 @@ char keys[ROWS][COLS] = {
     {'7', '8', '9', 'C'},
     {'*', '0', '#', 'D'}};
 
-byte rowPins[ROWS] = {14, 12, 16, 4};
+byte rowPins[ROWS] = {14, 12, 4, 5};
 byte colPins[COLS] = {25, 26, 15, 13};
 
 Keypad customKeypad = Keypad(makeKeymap(keys), rowPins, colPins, ROWS, COLS);
@@ -67,14 +64,35 @@ void hazirEkrani()
   ekraniGuncelle("SIFREYI GIRIN " + status, "");
 }
 
-void roleAc()
+void kilitAc()
 {
-  digitalWrite(ROLE_PIN, HIGH);
+  digitalWrite(ROLE_PIN, HIGH); // Sadece röleyi tetikle
 }
 
-void roleKapat()
+void kilitKapat()
 {
-  digitalWrite(ROLE_PIN, LOW);
+  digitalWrite(ROLE_PIN, LOW); // Sadece röleyi kapat
+}
+
+// --- LED Geri Bildirim Fonksiyonları ---
+void ledBasariliGeriBildirim()
+{
+  // Şifre doğruysa 3 kez hızlıca yanıp söner
+  for (int i = 0; i < 3; i++)
+  {
+    digitalWrite(LED_PIN, HIGH);
+    delay(150);
+    digitalWrite(LED_PIN, LOW);
+    delay(150);
+  }
+}
+
+void ledHataGeriBildirim()
+{
+  // Şifre yanlışsa LED uzun süre (2.5 saniye) sabit yanar
+  digitalWrite(LED_PIN, HIGH);
+  delay(2500);
+  digitalWrite(LED_PIN, LOW);
 }
 
 void logGonder(String sifre, bool basarili)
@@ -82,10 +100,10 @@ void logGonder(String sifre, bool basarili)
   if (WiFi.status() == WL_CONNECTED)
   {
     HTTPClient http;
-    String url = String(SERVER_IP) + "/api/logs";
+    String url = "http://" + String(SERVER_IP) + ":" + String(SERVER_PORT) + "/api/logs";
 
     http.begin(url);
-    http.setTimeout(2000);
+    http.setTimeout(1500);
     http.addHeader("Content-Type", "application/json");
 
     JsonDocument doc;
@@ -106,10 +124,10 @@ void sifreleriSunucudanCek()
   if (WiFi.status() == WL_CONNECTED)
   {
     HTTPClient http;
-    String url = String(SERVER_IP) + "/api/passwords";
+    String url = "http://" + String(SERVER_IP) + ":" + String(SERVER_PORT) + "/api/passwords";
 
     http.begin(url);
-    http.setTimeout(2000);
+    http.setTimeout(1500);
     int httpCode = http.GET();
 
     if (httpCode == HTTP_CODE_OK)
@@ -169,11 +187,11 @@ bool sifreDogrula(String sifre)
 
 void setup()
 {
-  // Seri Port gürültüsünü önlemek için kapa
-  Serial.end();
-
   pinMode(ROLE_PIN, OUTPUT);
-  roleKapat();
+  pinMode(LED_PIN, OUTPUT);
+
+  kilitKapat();
+  digitalWrite(LED_PIN, LOW); // Başlangıçta LED kapalı
 
   pinMode(OLED_RESET, OUTPUT);
   digitalWrite(OLED_RESET, LOW);
@@ -184,7 +202,7 @@ void setup()
 
   if (!display.begin(SSD1306_SWITCHCAPVCC, 0x3C))
   {
-    // Ekran baslatma
+    // Ekran başlatma hatası
   }
 
   ekraniGuncelle("SISTEM", "BAGLANIYOR...");
@@ -242,24 +260,21 @@ void loop()
       if (basarili)
       {
         ekraniGuncelle("DURUM:", "KAPI ACILDI!");
-        roleAc();
+        kilitAc();
+        ledBasariliGeriBildirim(); // 3 kez hızlı yanıp söner (~900ms sürer)
       }
       else
       {
         ekraniGuncelle("DURUM:", "HATALI SIFRE!");
+        ledHataGeriBildirim(); // 2.5 saniye boyunca sabit yanar
       }
 
-      // HTTP POST Log Gönderimi
       logGonder(girilenSifre, basarili);
 
       if (basarili)
       {
-        delay(3000);
-        roleKapat();
-      }
-      else
-      {
-        delay(2000);
+        delay(2000);   // Kalan kilit süresi (LED süresiyle toplam ~3 sn kapı açık kalır)
+        kilitKapat();
       }
 
       girilenSifre = "";
