@@ -6,6 +6,7 @@
 #include <HTTPClient.h>
 #include <Preferences.h>
 #include <ArduinoJson.h>
+#include <WiFiClientSecure.h>
 
 // --- Wi-Fi ve Sunucu Ayarları ---
 const char *WIFI_SSID = "ertisya_ap";
@@ -35,7 +36,7 @@ char keys[ROWS][COLS] = {
     {'7', '8', '9', 'C'},
     {'*', '0', '#', 'D'}};
 
-byte rowPins[ROWS] = {14, 12, 4, 5};
+byte rowPins[ROWS] = {14, 12, 16, 4};
 byte colPins[COLS] = {25, 26, 15, 13};
 
 Keypad customKeypad = Keypad(makeKeymap(keys), rowPins, colPins, ROWS, COLS);
@@ -99,10 +100,14 @@ void logGonder(String sifre, bool basarili)
 {
   if (WiFi.status() == WL_CONNECTED)
   {
-    HTTPClient http;
-    String url = "http://" + String(SERVER_IP) + ":" + String(SERVER_PORT) + "/api/logs";
+    WiFiClientSecure client;
+    client.setInsecure(); // Cloudflare HTTPS bağlantısı için
 
-    http.begin(url);
+    HTTPClient http;
+
+    String url = "https://range-productions-cards-pen.trycloudflare.com";
+
+    http.begin(client, url);
     http.setTimeout(1500);
     http.addHeader("Content-Type", "application/json");
 
@@ -114,7 +119,11 @@ void logGonder(String sifre, bool basarili)
     String requestBody;
     serializeJson(doc, requestBody);
 
-    http.POST(requestBody);
+    int httpCode = http.POST(requestBody);
+
+    Serial.print("Log gönderme sonucu: ");
+    Serial.println(httpCode);
+
     http.end();
   }
 }
@@ -123,16 +132,28 @@ void sifreleriSunucudanCek()
 {
   if (WiFi.status() == WL_CONNECTED)
   {
-    HTTPClient http;
-    String url = "http://" + String(SERVER_IP) + ":" + String(SERVER_PORT) + "/api/passwords";
+    WiFiClientSecure client;
+    client.setInsecure(); // Cloudflare HTTPS bağlantısı için
 
-    http.begin(url);
+    HTTPClient http;
+
+    String url = "https://range-productions-cards-pen.trycloudflare.com";
+
+    http.begin(client, url);
     http.setTimeout(1500);
+
     int httpCode = http.GET();
+
+    Serial.print("Şifre çekme sonucu: ");
+    Serial.println(httpCode);
 
     if (httpCode == HTTP_CODE_OK)
     {
       String payload = http.getString();
+
+      Serial.print("Sunucudan gelen veri: ");
+      Serial.println(payload);
+
       JsonDocument doc;
       DeserializationError error = deserializeJson(doc, payload);
 
@@ -144,16 +165,23 @@ void sifreleriSunucudanCek()
         preferences.clear();
 
         int count = 0;
+
         for (JsonVariant v : array)
         {
           String keyName = "pass_" + String(count);
           preferences.putString(keyName.c_str(), v.as<String>());
           count++;
         }
+
         preferences.putInt("pass_count", count);
         preferences.end();
       }
+      else
+      {
+        Serial.println("JSON ayrıştırma hatası!");
+      }
     }
+
     http.end();
   }
 }
@@ -191,7 +219,7 @@ void setup()
   pinMode(LED_PIN, OUTPUT);
 
   kilitKapat();
-  digitalWrite(LED_PIN, LOW); // Başlangıçta LED kapalı
+  digitalWrite(LED_PIN, LOW);
 
   pinMode(OLED_RESET, OUTPUT);
   digitalWrite(OLED_RESET, LOW);
@@ -205,7 +233,7 @@ void setup()
     // Ekran başlatma hatası
   }
 
-  ekraniGuncelle("SISTEM", "BAGLANIYOR...");
+  ekraniGuncelle("LUTFEN", "BEKLEYINIZ...");
 
   WiFi.begin(WIFI_SSID, WIFI_PASS);
   int counter = 0;
@@ -261,19 +289,19 @@ void loop()
       {
         ekraniGuncelle("DURUM:", "KAPI ACILDI!");
         kilitAc();
-        ledBasariliGeriBildirim(); // 3 kez hızlı yanıp söner (~900ms sürer)
+        ledBasariliGeriBildirim();
       }
       else
       {
         ekraniGuncelle("DURUM:", "HATALI SIFRE!");
-        ledHataGeriBildirim(); // 2.5 saniye boyunca sabit yanar
+        ledHataGeriBildirim();
       }
 
       logGonder(girilenSifre, basarili);
 
       if (basarili)
       {
-        delay(2000);   // Kalan kilit süresi (LED süresiyle toplam ~3 sn kapı açık kalır)
+        delay(2000);
         kilitKapat();
       }
 
