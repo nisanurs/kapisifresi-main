@@ -19,25 +19,28 @@ const int SERVER_PORT = 3000;
 #define SCREEN_HEIGHT 64
 #define OLED_SDA 5
 #define OLED_SCL 4
-#define OLED_RESET 16
+#define OLED_RESET -1
+
 #define ROLE_PIN 2
 #define LED_PIN 0
 
 Adafruit_SSD1306 display(SCREEN_WIDTH, SCREEN_HEIGHT, &Wire, OLED_RESET);
 Preferences preferences;
 
-// --- Keypad Ayarları ---
+// --- Keypad Ayarları (4x3) ---
 const byte ROWS = 4;
-const byte COLS = 4;
+const byte COLS = 3;
 
 char keys[ROWS][COLS] = {
-    {'1', '2', '3', 'A'},
-    {'4', '5', '6', 'B'},
-    {'7', '8', '9', 'C'},
-    {'*', '0', '#', 'D'}};
+    {'1', '2', '3'},
+    {'4', '5', '6'},
+    {'7', '8', '9'},
+    {'*', '0', '#'}
+};
 
-byte rowPins[ROWS] = {14, 12, 16, 4};
-byte colPins[COLS] = {25, 26, 15, 13};
+// GPIO 4 yerine GPIO 13
+byte rowPins[ROWS] = {14, 12, 16, 13};
+byte colPins[COLS] = {25, 26, 15};
 
 Keypad customKeypad = Keypad(makeKeymap(keys), rowPins, colPins, ROWS, COLS);
 
@@ -67,18 +70,17 @@ void hazirEkrani()
 
 void kilitAc()
 {
-  digitalWrite(ROLE_PIN, HIGH); // Sadece röleyi tetikle
+  digitalWrite(ROLE_PIN, HIGH);
 }
 
 void kilitKapat()
 {
-  digitalWrite(ROLE_PIN, LOW); // Sadece röleyi kapat
+  digitalWrite(ROLE_PIN, LOW);
 }
 
 // --- LED Geri Bildirim Fonksiyonları ---
 void ledBasariliGeriBildirim()
 {
-  // Şifre doğruysa 3 kez hızlıca yanıp söner
   for (int i = 0; i < 3; i++)
   {
     digitalWrite(LED_PIN, HIGH);
@@ -90,7 +92,6 @@ void ledBasariliGeriBildirim()
 
 void ledHataGeriBildirim()
 {
-  // Şifre yanlışsa LED uzun süre (2.5 saniye) sabit yanar
   digitalWrite(LED_PIN, HIGH);
   delay(2500);
   digitalWrite(LED_PIN, LOW);
@@ -101,27 +102,25 @@ void logGonder(String sifre, bool basarili)
   if (WiFi.status() == WL_CONNECTED)
   {
     WiFiClientSecure client;
-    client.setInsecure(); // Cloudflare HTTPS bağlantısı için
+    client.setInsecure();
 
     HTTPClient http;
-
-    String url = "https://range-productions-cards-pen.trycloudflare.com";
+    String url = "https://budgets-confirmed-computation-hockey.trycloudflare.com/api/logs";
 
     http.begin(client, url);
-    http.setTimeout(1500);
+    http.setTimeout(2500);
     http.addHeader("Content-Type", "application/json");
 
     JsonDocument doc;
     doc["entered_code"] = sifre;
     doc["access_granted"] = basarili;
-    doc["timestamp"] = millis();
+    doc["role"] = basarili ? "gecerli" : "gecersiz";
 
     String requestBody;
     serializeJson(doc, requestBody);
 
     int httpCode = http.POST(requestBody);
-
-    Serial.print("Log gönderme sonucu: ");
+    Serial.print("Log gonderme sonucu: ");
     Serial.println(httpCode);
 
     http.end();
@@ -133,24 +132,21 @@ void sifreleriSunucudanCek()
   if (WiFi.status() == WL_CONNECTED)
   {
     WiFiClientSecure client;
-    client.setInsecure(); // Cloudflare HTTPS bağlantısı için
+    client.setInsecure();
 
     HTTPClient http;
-
-    String url = "https://range-productions-cards-pen.trycloudflare.com";
+    String url = "https://budgets-confirmed-computation-hockey.trycloudflare.com/api/passwords";
 
     http.begin(client, url);
-    http.setTimeout(1500);
+    http.setTimeout(2500);
 
     int httpCode = http.GET();
-
-    Serial.print("Şifre çekme sonucu: ");
+    Serial.print("Sifre cekme sonucu: ");
     Serial.println(httpCode);
 
     if (httpCode == HTTP_CODE_OK)
     {
       String payload = http.getString();
-
       Serial.print("Sunucudan gelen veri: ");
       Serial.println(payload);
 
@@ -165,36 +161,47 @@ void sifreleriSunucudanCek()
         preferences.clear();
 
         int count = 0;
-
-        for (JsonVariant v : array)
+        for (JsonObject v : array)
         {
-          String keyName = "pass_" + String(count);
-          preferences.putString(keyName.c_str(), v.as<String>());
-          count++;
+          if (v.containsKey("code"))
+          {
+            String passStr = String(v["code"].as<const char*>());
+            passStr.trim();
+
+            String keyName = "pass_" + String(count);
+            preferences.putString(keyName.c_str(), passStr);
+            Serial.printf("--> Hafizaya alindi: [%s]\n", passStr.c_str());
+            count++;
+          }
         }
 
         preferences.putInt("pass_count", count);
         preferences.end();
+        Serial.printf("Toplam %d adet sifre kaydedildi.\n", count);
       }
       else
       {
         Serial.println("JSON ayrıştırma hatası!");
       }
     }
-
     http.end();
   }
 }
 
 bool sifreDogrula(String sifre)
 {
+  sifre.trim();
   preferences.begin("door_data", true);
   int count = preferences.getInt("pass_count", 0);
   bool bulundu = false;
 
+  Serial.printf("Dogrulama Basladi. Girilen Kod: [%s], Kayitli Sifre Sayisi: %d\n", sifre.c_str(), count);
+
+  // Yedek varsayılan şifre
   if (count == 0 && sifre == "1234")
   {
     preferences.end();
+    Serial.println("Varsayilan 1234 ile giris yapildi.");
     return true;
   }
 
@@ -202,6 +209,10 @@ bool sifreDogrula(String sifre)
   {
     String keyName = "pass_" + String(i);
     String saklananSifre = preferences.getString(keyName.c_str(), "");
+    saklananSifre.trim();
+
+    Serial.printf("Karsilastiriliyor: Hafiza[%s] <--> Girilen[%s]\n", saklananSifre.c_str(), sifre.c_str());
+
     if (saklananSifre == sifre)
     {
       bulundu = true;
@@ -215,36 +226,35 @@ bool sifreDogrula(String sifre)
 
 void setup()
 {
+  Serial.begin(115200);
+
   pinMode(ROLE_PIN, OUTPUT);
   pinMode(LED_PIN, OUTPUT);
 
   kilitKapat();
   digitalWrite(LED_PIN, LOW);
 
-  pinMode(OLED_RESET, OUTPUT);
-  digitalWrite(OLED_RESET, LOW);
-  delay(50);
-  digitalWrite(OLED_RESET, HIGH);
-
   Wire.begin(OLED_SDA, OLED_SCL);
 
   if (!display.begin(SSD1306_SWITCHCAPVCC, 0x3C))
   {
-    // Ekran başlatma hatası
+    Serial.println("OLED ekran baslatilamadi!");
   }
 
   ekraniGuncelle("LUTFEN", "BEKLEYINIZ...");
 
   WiFi.begin(WIFI_SSID, WIFI_PASS);
   int counter = 0;
-  while (WiFi.status() != WL_CONNECTED && counter < 20)
+  while (WiFi.status() != WL_CONNECTED && counter < 25)
   {
     delay(500);
+    Serial.print(".");
     counter++;
   }
 
   if (WiFi.status() == WL_CONNECTED)
   {
+    Serial.println("\nWiFi Baglandi.");
     sifreleriSunucudanCek();
   }
 
@@ -266,17 +276,18 @@ void loop()
 
   if (key)
   {
-    if (key == 'C')
+    Serial.printf("Keypad Basildi: %c\n", key);
+
+    if (key == '*')
     {
       girilenSifre = "";
       hazirEkrani();
     }
-    else
+    else if (key != '#')
     {
       if (girilenSifre.length() < 4)
       {
         girilenSifre += key;
-        hazirEkrani();
         ekraniGuncelle("SIFRE:", girilenSifre);
       }
     }
