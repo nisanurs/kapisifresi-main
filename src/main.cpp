@@ -11,8 +11,8 @@
 // --- Wi-Fi ve Sunucu Ayarları ---
 const char *WIFI_SSID = "ertisya_ap";
 const char *WIFI_PASS = "13161918**";
-const char *SERVER_IP = "192.168.1.111";
-const int SERVER_PORT = 3000;
+// const char *SERVER_IP = "192.168.1.111";
+// const int SERVER_PORT = 3000;
 
 // --- OLED Ekran Ayarları ---
 #define SCREEN_WIDTH 128
@@ -35,8 +35,7 @@ char keys[ROWS][COLS] = {
     {'1', '2', '3'},
     {'4', '5', '6'},
     {'7', '8', '9'},
-    {'*', '0', '#'}
-};
+    {'*', '0', '#'}};
 
 // GPIO 4 yerine GPIO 13
 byte rowPins[ROWS] = {14, 12, 16, 13};
@@ -105,7 +104,7 @@ void logGonder(String sifre, bool basarili)
     client.setInsecure();
 
     HTTPClient http;
-    String url = "https://budgets-confirmed-computation-hockey.trycloudflare.com/api/logs";
+    String url = "https://dom-seat-hiking-going.trycloudflare.com/api/logs";
 
     http.begin(client, url);
     http.setTimeout(2500);
@@ -135,7 +134,7 @@ void sifreleriSunucudanCek()
     client.setInsecure();
 
     HTTPClient http;
-    String url = "https://budgets-confirmed-computation-hockey.trycloudflare.com/api/passwords";
+    String url = "https://dom-seat-hiking-going.trycloudflare.com/api/passwords";
 
     http.begin(client, url);
     http.setTimeout(2500);
@@ -165,7 +164,7 @@ void sifreleriSunucudanCek()
         {
           if (v.containsKey("code"))
           {
-            String passStr = String(v["code"].as<const char*>());
+            String passStr = String(v["code"].as<const char *>());
             passStr.trim();
 
             String keyName = "pass_" + String(count);
