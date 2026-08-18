@@ -13,6 +13,9 @@
 const char *WIFI_SSID = "ertisya_ap";
 const char *WIFI_PASS = "13161918**";
 
+// Tek noktadan yönetilen Tünel / API Base URL'i
+const String BASE_URL = "https://heat-webpage-concerts-apart.trycloudflare.com";
+
 // --- OLED Ekran Ayarları ---
 #define SCREEN_WIDTH 128
 #define SCREEN_HEIGHT 64
@@ -45,6 +48,10 @@ Keypad customKeypad = Keypad(makeKeymap(keys), rowPins, colPins, ROWS, COLS);
 String girilenSifre = "";
 unsigned long sonSifreSenkronizasyonu = 0;
 const unsigned long SENKRONIZASYON_ARALIGI = 30000;
+
+// Uzaktan Kapı Sorgulama Zamanlayıcısı (1.5 saniyede bir sorar)
+unsigned long sonKapiKontrolZamani = 0;
+const unsigned long KAPI_KONTROL_ARALIGI = 1500;
 
 // Anlık epoch saniyesini döndüren yardımcı fonksiyon
 unsigned long anlikEpochZamani()
@@ -107,6 +114,17 @@ void ledHataGeriBildirim()
   digitalWrite(LED_PIN, LOW);
 }
 
+// Kapıyı Açma ve Kapatma Döngüsü
+void kapiyiAcVeKapat()
+{
+  ekraniGuncelle("DURUM:", "KAPI ACILDI!");
+  kilitAc();
+  ledBasariliGeriBildirim();
+  delay(2000);
+  kilitKapat();
+  hazirEkrani();
+}
+
 void offlineLogEkle(String sifre, bool basarili, String rol)
 {
   Preferences prefLogs;
@@ -115,7 +133,6 @@ void offlineLogEkle(String sifre, bool basarili, String rol)
 
   if (count < 20)
   {
-    // NVS sınırına takılmamak için kısa anahtarlar: "cd_", "ok_", "rl_", "tm_"
     prefLogs.putString(("cd_" + String(count)).c_str(), sifre);
     prefLogs.putBool(("ok_" + String(count)).c_str(), basarili);
     prefLogs.putString(("rl_" + String(count)).c_str(), rol);
@@ -144,7 +161,8 @@ void offlineLoglariGonder()
       WiFiClientSecure client;
       client.setInsecure();
       HTTPClient http;
-      String url = "https://refuse-exotic-pending-nearby.trycloudflare.com/api/logs/batch";
+
+      String url = BASE_URL + "/api/logs/batch";
       http.begin(client, url);
       http.setTimeout(4000);
       http.addHeader("Content-Type", "application/json");
@@ -180,18 +198,19 @@ void offlineLoglariGonder()
     prefLogs.end();
   }
 }
+
 // --- Log Gönderim Mantığı ---
 void logGonder(String sifre, bool basarili, String rol)
 {
   if (WiFi.status() == WL_CONNECTED)
   {
-    // Öncelikle önceden bekleyen offline loglar varsa ilet
     offlineLoglariGonder();
 
     WiFiClientSecure client;
     client.setInsecure();
     HTTPClient http;
-    String url = "https://refuse-exotic-pending-nearby.trycloudflare.com/api/logs";
+
+    String url = BASE_URL + "/api/logs";
     http.begin(client, url);
     http.setTimeout(2500);
     http.addHeader("Content-Type", "application/json");
@@ -210,7 +229,6 @@ void logGonder(String sifre, bool basarili, String rol)
 
     if (httpCode != HTTP_CODE_OK && httpCode != 201)
     {
-      // Anlık istek başarısız olursa kalıcı belleğe ekle
       offlineLogEkle(sifre, basarili, rol);
     }
 
@@ -218,7 +236,6 @@ void logGonder(String sifre, bool basarili, String rol)
   }
   else
   {
-    // Wi-Fi yoksa doğrudan kalıcı belleğe yaz
     offlineLogEkle(sifre, basarili, rol);
   }
 }
@@ -230,8 +247,8 @@ void sifreleriSunucudanCek()
     WiFiClientSecure client;
     client.setInsecure();
     HTTPClient http;
-    String url = "https://refuse-exotic-pending-nearby.trycloudflare.com/api/passwords";
 
+    String url = BASE_URL + "/api/passwords";
     http.begin(client, url);
     http.setTimeout(4000);
     http.addHeader("Accept", "application/json");
@@ -268,8 +285,6 @@ void sifreleriSunucudanCek()
             preferences.putString(("type_" + String(count)).c_str(), type);
             preferences.putULong(("until_" + String(count)).c_str(), validUntil);
 
-            Serial.printf("--> Hafizaya alindi: [%s] | Rol: %s | Tip: %s | Gecerlilik: %lu\n",
-                          code.c_str(), role.c_str(), type.c_str(), validUntil);
             count++;
           }
         }
@@ -288,6 +303,38 @@ void sifreleriSunucudanCek()
   }
 }
 
+// --- Uzaktan Kapı Açma Durumunu Kontrol Eden Fonksiyon (Polling) ---
+void uzaktanKapiyiKontrolEt()
+{
+  if (WiFi.status() == WL_CONNECTED)
+  {
+    WiFiClientSecure client;
+    client.setInsecure();
+    HTTPClient http;
+
+    String url = BASE_URL + "/api/door/status";
+    http.begin(client, url);
+    http.setTimeout(1200);
+
+    int httpCode = http.GET();
+    if (httpCode == HTTP_CODE_OK)
+    {
+      String payload = http.getString();
+      JsonDocument doc;
+      if (!deserializeJson(doc, payload))
+      {
+        bool unlock = doc["unlock"] | false;
+        if (unlock)
+        {
+          Serial.println(">>> [UZAKTAN AÇMA] Panelden kapı açma emri alındı! <<<");
+          kapiyiAcVeKapat();
+        }
+      }
+    }
+    http.end();
+  }
+}
+
 bool sifreDogrula(String sifre, String &bulunanRol)
 {
   sifre.trim();
@@ -298,14 +345,10 @@ bool sifreDogrula(String sifre, String &bulunanRol)
   unsigned long simdikiZaman = anlikEpochZamani();
   bulunanRol = "gecersiz";
 
-  Serial.printf("Dogrulama Basladi. Girilen Kod: [%s], Kayitli: %d, Simdiki Epoch: %lu\n",
-                sifre.c_str(), count, simdikiZaman);
-
   if (count == 0 && sifre == "1234")
   {
     preferences.end();
     bulunanRol = "admin";
-    Serial.println("Varsayilan 1234 ile giris yapildi.");
     return true;
   }
 
@@ -324,14 +367,12 @@ bool sifreDogrula(String sifre, String &bulunanRol)
       {
         if (simdikiZaman > 0 && simdikiZaman > validUntil)
         {
-          Serial.printf("KOD BULUNDU AMA SURESI DOLMUS! (Simdi: %lu > Bitis: %lu)\n", simdikiZaman, validUntil);
           basarili = false;
           bulunanRol = "gecersiz";
           break;
         }
         else
         {
-          Serial.println("Gecici sifre gecerli!");
           bulunanRol = role;
           basarili = true;
           break;
@@ -385,7 +426,7 @@ void setup()
     configTime(GMT_OFFSET_SEC, DAYLIGHT_OFFSET_SEC, NTP_SERVER);
     delay(1000);
     sifreleriSunucudanCek();
-    offlineLoglariGonder(); // Bekleyen loglar varsa hemen ilet
+    offlineLoglariGonder();
   }
 
   hazirEkrani();
@@ -393,6 +434,14 @@ void setup()
 
 void loop()
 {
+  // 1. Panelden uzaktan kapı açma emri geldi mi kontrol et (Her 1.5 sn)
+  if (millis() - sonKapiKontrolZamani > KAPI_KONTROL_ARALIGI)
+  {
+    sonKapiKontrolZamani = millis();
+    uzaktanKapiyiKontrolEt();
+  }
+
+  // 2. Periyodik Şifre & Offline Log Senkronizasyonu (Her 30 sn)
   if (millis() - sonSifreSenkronizasyonu > SENKRONIZASYON_ARALIGI)
   {
     sonSifreSenkronizasyonu = millis();
@@ -403,6 +452,7 @@ void loop()
     }
   }
 
+  // 3. Tuş Takımı Okuma
   char key = customKeypad.getKey();
 
   if (key)
