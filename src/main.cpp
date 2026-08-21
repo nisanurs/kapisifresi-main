@@ -14,9 +14,9 @@ const char *WIFI_SSID = "ertisya_ap";
 const char *WIFI_PASS = "13161918**";
 
 // Tek noktadan yönetilen Tünel / API Base URL'i
-const String BASE_URL = "https://heat-webpage-concerts-apart.trycloudflare.com";
+const String BASE_URL = "https://basketball-blocking-providing-creation.trycloudflare.com";
 
-// --- OLED Ekran Ayarları ---
+// --- OLED Ekran Ayarları --
 #define SCREEN_WIDTH 128
 #define SCREEN_HEIGHT 64
 #define OLED_SDA 5
@@ -46,12 +46,13 @@ byte colPins[COLS] = {25, 26, 15};
 Keypad customKeypad = Keypad(makeKeymap(keys), rowPins, colPins, ROWS, COLS);
 
 String girilenSifre = "";
+unsigned long sonTusBasmaZamani = 0;
+const unsigned long TUS_ZAMAN_ASIMI = 5000;
 unsigned long sonSifreSenkronizasyonu = 0;
-const unsigned long SENKRONIZASYON_ARALIGI = 30000;
+const unsigned long SENKRONIZASYON_ARALIGI = 15000;
 
-// Uzaktan Kapı Sorgulama Zamanlayıcısı (1.5 saniyede bir sorar)
 unsigned long sonKapiKontrolZamani = 0;
-const unsigned long KAPI_KONTROL_ARALIGI = 1500;
+const unsigned long KAPI_KONTROL_ARALIGI = 3000;
 
 // Anlık epoch saniyesini döndüren yardımcı fonksiyon
 unsigned long anlikEpochZamani()
@@ -314,7 +315,7 @@ void uzaktanKapiyiKontrolEt()
 
     String url = BASE_URL + "/api/door/status";
     http.begin(client, url);
-    http.setTimeout(1200);
+    http.setTimeout(500);
 
     int httpCode = http.GET();
     if (httpCode == HTTP_CODE_OK)
@@ -335,13 +336,13 @@ void uzaktanKapiyiKontrolEt()
   }
 }
 
-bool sifreDogrula(String sifre, String &bulunanRol)
+// 0: Hatalı, 1: Başarılı, 2: Süresi Doldu
+int sifreDogrula(String sifre, String &bulunanRol)
 {
   sifre.trim();
-  preferences.begin("door_data", true);
+  preferences.begin("door_data", false);
 
   int count = preferences.getInt("pass_count", 0);
-  bool basarili = false;
   unsigned long simdikiZaman = anlikEpochZamani();
   bulunanRol = "gecersiz";
 
@@ -349,7 +350,7 @@ bool sifreDogrula(String sifre, String &bulunanRol)
   {
     preferences.end();
     bulunanRol = "admin";
-    return true;
+    return 1;
   }
 
   for (int i = 0; i < count; i++)
@@ -363,32 +364,43 @@ bool sifreDogrula(String sifre, String &bulunanRol)
       String role = preferences.getString(("role_" + String(i)).c_str(), "user");
       unsigned long validUntil = preferences.getULong(("until_" + String(i)).c_str(), 0);
 
+      // Süreli Şifre Kontrolü
       if (type == "temporary")
       {
         if (simdikiZaman > 0 && simdikiZaman > validUntil)
         {
-          basarili = false;
+          preferences.end();
           bulunanRol = "gecersiz";
-          break;
+          return 2; // Süresi Doldu
         }
         else
         {
+          preferences.end();
           bulunanRol = role;
-          basarili = true;
-          break;
+          return 1; // Başarılı
         }
       }
+      // Tek Kullanımlık Şifre (Anında İmha)
+      else if (type == "one_time")
+      {
+        preferences.putString(("pass_" + String(i)).c_str(), "---KULLANILDI---");
+        preferences.putString(("type_" + String(i)).c_str(), "used");
+        preferences.end();
+        bulunanRol = role;
+        return 1; // Başarılı
+      }
+      // Kalıcı Şifre
       else
       {
+        preferences.end();
         bulunanRol = role;
-        basarili = true;
-        break;
+        return 1; // Başarılı
       }
     }
   }
 
   preferences.end();
-  return basarili;
+  return 0; // Hatalı Şifre
 }
 
 void setup()
@@ -434,29 +446,42 @@ void setup()
 
 void loop()
 {
-  // 1. Panelden uzaktan kapı açma emri geldi mi kontrol et (Her 1.5 sn)
-  if (millis() - sonKapiKontrolZamani > KAPI_KONTROL_ARALIGI)
+  // 1. ZAMAN AŞIMI KONTROLÜ (Kullanıcı yarım bırakırsa 5 saniye sonra sıfırla)
+  if (girilenSifre.length() > 0 && (millis() - sonTusBasmaZamani > TUS_ZAMAN_ASIMI))
   {
-    sonKapiKontrolZamani = millis();
-    uzaktanKapiyiKontrolEt();
+    Serial.println("[TIMEOUT] Tuş girişi zaman aşımına uğradı, sıfırlandı.");
+    girilenSifre = "";
+    hazirEkrani();
   }
 
-  // 2. Periyodik Şifre & Offline Log Senkronizasyonu (Her 30 sn)
-  if (millis() - sonSifreSenkronizasyonu > SENKRONIZASYON_ARALIGI)
+  // SADECE kullanıcı tuşa basmıyorken (şifre girişi yokken) arka plan ağ işlerini yap
+  if (girilenSifre.length() == 0)
   {
-    sonSifreSenkronizasyonu = millis();
-    if (WiFi.status() == WL_CONNECTED)
+    // Panelden uzaktan kapı açma emri kontrolü
+    if (millis() - sonKapiKontrolZamani > KAPI_KONTROL_ARALIGI)
     {
-      sifreleriSunucudanCek();
-      offlineLoglariGonder();
+      sonKapiKontrolZamani = millis();
+      uzaktanKapiyiKontrolEt();
+    }
+
+    // Periyodik Şifre & Offline Log Senkronizasyonu
+    if (millis() - sonSifreSenkronizasyonu > SENKRONIZASYON_ARALIGI)
+    {
+      sonSifreSenkronizasyonu = millis();
+      if (WiFi.status() == WL_CONNECTED)
+      {
+        sifreleriSunucudanCek();
+        offlineLoglariGonder();
+      }
     }
   }
 
-  // 3. Tuş Takımı Okuma
+  // 2. Tuş Takımı Okuma
   char key = customKeypad.getKey();
 
   if (key)
   {
+    sonTusBasmaZamani = millis(); // Her tuşa basıldığında sayacı sıfırla
     Serial.printf("Keypad Basildi: %c\n", key);
 
     if (key == '*')
@@ -476,26 +501,28 @@ void loop()
     if (girilenSifre.length() == 4)
     {
       String bulunanRol = "";
-      bool basarili = sifreDogrula(girilenSifre, bulunanRol);
+      int sonuc = sifreDogrula(girilenSifre, bulunanRol);
 
-      if (basarili)
+      if (sonuc == 1) // Başarılı
       {
         ekraniGuncelle("DURUM:", "KAPI ACILDI!");
         kilitAc();
         ledBasariliGeriBildirim();
+        logGonder(girilenSifre, true, bulunanRol);
+        delay(2000);
+        kilitKapat();
       }
-      else
+      else if (sonuc == 2) // Süresi Doldu
+      {
+        ekraniGuncelle("DURUM:", "SURESI DOLMUS!");
+        ledHataGeriBildirim();
+        logGonder(girilenSifre, false, "suresi_doldu");
+      }
+      else // Hatalı Şifre
       {
         ekraniGuncelle("DURUM:", "HATALI SIFRE!");
         ledHataGeriBildirim();
-      }
-
-      logGonder(girilenSifre, basarili, bulunanRol);
-
-      if (basarili)
-      {
-        delay(2000);
-        kilitKapat();
+        logGonder(girilenSifre, false, bulunanRol);
       }
 
       girilenSifre = "";
