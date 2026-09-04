@@ -12,7 +12,7 @@
 // --- Wi-Fi ve Sunucu Ayarları ---
 const char *wifiSsid = "ertisya_ap";
 const char *wifiPass = "13161918**";
-const String baseUrl = "https://korean-absolute-boards-specialty.trycloudflare.com";
+const String baseUrl = "https://break-lands-tactics-repairs.trycloudflare.com";
 // --- OLED Ekran Ayarları ---
 #define SCREEN_WIDTH 128
 #define SCREEN_HEIGHT 64
